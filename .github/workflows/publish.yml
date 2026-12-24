@@ -67,7 +67,8 @@ jobs:
       - name: Publish to npm
         # Output goes to a file and is shown only on failure.
         run: |
-          export AUTOBELAY_VERSION="$VERSION" AUTOBELAY_NPM_TAG=latest
+          # No provenance: npm adds it by default under trusted publishing and then requires the packages to name this repository; they name none.
+          export AUTOBELAY_VERSION="$VERSION" AUTOBELAY_NPM_TAG=latest NPM_CONFIG_PROVENANCE=false
           if ! bash "$RUNNER_TEMP/staged/npm/publish-npm.sh" "$RUNNER_TEMP/staged/npm" > "$RUNNER_TEMP/publish.log" 2>&1; then
             cat "$RUNNER_TEMP/publish.log"
             exit 1
