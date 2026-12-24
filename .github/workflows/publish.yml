@@ -1,0 +1,75 @@
+name: publish
+# Publishes the npm packages that Autobelay's private release workflow already built, checked and staged, with npm's trusted
+# publishing (OIDC, no token; it needs a GitHub-hosted runner). Nothing here builds anything. The release workflow dispatches
+# this, watches it and then deletes its logs. No secrets: Google access is Workload Identity Federation to a service account
+# that only this repository may use and that may only read the private staging bucket.
+run-name: publish ${{ inputs.version }} ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (MAJOR.MINOR.PATCH)'
+        required: true
+      sha:
+        description: 'Commit the packages were built from'
+        required: true
+      stage:
+        description: 'gs:// prefix of the staged release'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    environment: npm
+    timeout-minutes: 90
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA: ${{ inputs.sha }}
+      STAGE: ${{ inputs.stage }}
+    steps:
+      - name: Check the inputs
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::bad version'; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::bad sha'; exit 1; }
+          [[ "$STAGE" =~ ^gs://autobelay-ci-diagnostics/server/release/run-[0-9]+-attempt-[0-9]+$ ]] || { echo '::error::bad stage'; exit 1; }
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/837421213114/locations/global/workloadIdentityPools/autobelay-infra-github/providers/github
+          service_account: autobelay-npm-publisher@autobelay.iam.gserviceaccount.com
+          create_credentials_file: true
+          export_environment_variables: true
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Fetch the staged packages
+        run: |
+          mkdir "$RUNNER_TEMP/staged"
+          gcloud storage cp --recursive "$STAGE/local-runtime/$VERSION/$SHA/npm" "$RUNNER_TEMP/staged/" --project=autobelay --no-user-output-enabled
+          test -f "$RUNNER_TEMP/staged/npm/publish-npm.sh"
+          # The Google credentials are not needed past this point.
+          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: 'https://registry.npmjs.org'
+      - name: Ensure npm supports trusted publishing
+        # npm 11.5.1 or later.
+        run: |
+          if [ "$(printf '11.5.1\n%s\n' "$(npm --version)" | sort -V | head -n 1)" != 11.5.1 ]; then
+            npm install --global npm@11 --no-audit --no-fund --loglevel=error > /dev/null
+          fi
+          [ "$(printf '11.5.1\n%s\n' "$(npm --version)" | sort -V | head -n 1)" = 11.5.1 ]
+      - name: Publish to npm
+        # Output goes to a file and is shown only on failure.
+        run: |
+          export AUTOBELAY_VERSION="$VERSION" AUTOBELAY_NPM_TAG=latest
+          if ! bash "$RUNNER_TEMP/staged/npm/publish-npm.sh" "$RUNNER_TEMP/staged/npm" > "$RUNNER_TEMP/publish.log" 2>&1; then
+            cat "$RUNNER_TEMP/publish.log"
+            exit 1
+          fi
+          echo "Published $VERSION"
